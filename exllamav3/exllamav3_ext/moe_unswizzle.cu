@@ -78,6 +78,8 @@ void moe_unswizzle_kernel
         return;
     }
     else
+    {
+    // Braced: cudafe (CUDA 12.9 + MSVC 14.44) rejects a bare `else for` after `if constexpr`
     for (int s = 0; s < 8 / group; ++s)
     {
         const size_t sub_src = base + ((size_t) (r * (8 / group) + s) * tiles_k + kt) * sub_b;
@@ -124,6 +126,7 @@ void moe_unswizzle_kernel
             const int w = i % wd;
             dd[i] = ss[(i - w) + 8 * (w % bits) + w / bits];
         }
+    }
     }
 }
 
