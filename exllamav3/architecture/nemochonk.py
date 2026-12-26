@@ -9,6 +9,8 @@ import torch.nn.functional as F
 from PIL import Image
 
 from ..model.config import Config, no_default
+from ..loader.trex import read_config_dict
+from ..modules.trex_moe import TrexSparseMLP
 from ..model.model import Model
 from ..util.rope import RopeSettings, RopeStyle
 from ..util.file import read_dict
@@ -246,7 +248,20 @@ def nemochonk_block(
             )
             if config.moe_expert_latent_rms_norm else None
         )
-        mlp = BlockSparseMLP(
+        mlp = TrexSparseMLP(
+            config = config,
+            key = f"{key}.ffn",
+            hidden_size = config.hidden_size,
+            num_experts = config.moe_num_experts,
+            num_experts_per_tok = config.moe_num_experts_per_tok,
+            expert_hidden_dim = config.moe_expert_hidden_dim,
+            latent_size = config.moe_expert_latent_dim,
+            routed_scaling_factor = config.moe_routed_scale,
+            act_limit = config.squared_relu_tanh_clamp_scale,
+            routed_latent_norm = latent_norm,
+            shared_experts = shared_mlp,
+            alt_residual_channel = use_shortcut,
+        ) if config.trex_path else BlockSparseMLP(
             config = config,
             key = f"{key}.ffn",
             hidden_size = config.hidden_size,
@@ -311,8 +326,7 @@ class NemoChonkConfig(Config):
         **kwargs,
     ):
         # Peek config to see whether MTP layers are present
-        with open(os.path.join(directory, "config.json"), encoding = "utf8") as f:
-            raw_cfg = json.load(f)
+        raw_cfg = read_config_dict(directory)
         raw_tc = raw_cfg.get("text_config", {})
         has_mtp = int(raw_tc.get("mtp_num_hidden_layers", 0) or 0) > 0
         has_vision = "vision_config" in raw_cfg and raw_cfg["vision_config"] is not None

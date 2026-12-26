@@ -6,6 +6,7 @@ from tokenizers import Tokenizer as HFTokenizer, models
 from ..util import synchronized
 from ..util.file import maybe_read_json
 from ..model.config import Config
+from ..loader.trex import TrexFile
 from ..model.moe_cpu_affinity import sync_host_torch_threads
 from functools import lru_cache, cached_property
 from contextlib import contextmanager
@@ -153,7 +154,11 @@ class Tokenizer:
         self.path_tokenizer_config_json = os.path.join(self.config.directory, "tokenizer_config.json")
         self.path_added_tokens_json = os.path.join(self.config.directory, "added_tokens.json")
         self.path_generation_config_json = os.path.join(self.config.directory, "generation_config.json")
-        self.tokenizer = HFTokenizer.from_file(self.path_tokenizer_json)
+        if getattr(self.config, "trex_path", None):
+            # T-REX embeds a Tekken tokenizer instead of shipping tokenizer.json
+            self.tokenizer = HFTokenizer.from_str(TrexFile.open(self.config.trex_path).tokenizer_json())
+        else:
+            self.tokenizer = HFTokenizer.from_file(self.path_tokenizer_json)
         self.tokenizer_config_dict = maybe_read_json(self.path_tokenizer_config_json)
         self.generation_config_dict = maybe_read_json(self.path_generation_config_json)
         self.added_tokens_dict = maybe_read_json(self.path_added_tokens_json)

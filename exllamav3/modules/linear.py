@@ -9,6 +9,7 @@ from ..model.config import Config
 from . import Module
 from .quant import LinearFP16, LinearFP16Packed, PackedSegment, packed_fmt, LinearEXL3
 from .quant.exl3_lib.hessian_packed import accumulate_, packed_numel
+from .quant.trex import LinearTREX
 from .quant.exl3_lib import quantize_exl3, quantize_exl3_batch
 from .quant.exl3_lib.quantize import codebook_mcg_mult, codebook_mul1_mult
 from ..ext import exllamav3_ext as ext
@@ -664,6 +665,24 @@ class Linear(Module):
         return True
 
 
+    def load_trex(self, key: str) -> bool:
+        """CPTC16 weight from a T-REX file. Its other formats decode to fp16 and load as such."""
+        stc = self.config.stc
+        if not getattr(stc, "is_trex", False) or not stc.is_cptc16(f"{key}.weight"):
+            return False
+        if self.is_sliced:
+            raise NotImplementedError(f"{self.key}: T-REX weights can't be split (no tensor-parallel)")
+        self.inner = LinearTREX(
+            self.in_features,
+            self.out_features,
+            stc.get_cptc16(f"{key}.weight", self.device),
+            self.out_dtype,
+            key = self.key,
+        )
+        self.quant_type = "trex"
+        return True
+
+
     @override
     def can_defer_load(self):
         if self.is_sliced: return False
@@ -676,6 +695,7 @@ class Linear(Module):
         keys = [self.key]
         if self.alt_key:
             keys += [self.alt_key]
+        if any(self.load_trex(k) for k in keys): return
         if any(self.load_exl3(k) for k in keys): return
         if any(self.load_fp16(k) for k in keys): return
         raise ValueError(f"No tensors found for {self.key} matching supported quantization format.")

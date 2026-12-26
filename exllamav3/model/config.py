@@ -6,6 +6,7 @@ from ..util.backend import INT8_GEMV_MODE
 from dataclasses import dataclass
 from ..util.rope import RopeSettings, RopeStyle
 from ..loader import SafetensorsCollection
+from ..loader.trex import TrexCollection, find_trex_file, read_config_dict
 from ..util.file import read_dict, no_value, no_default
 import uuid
 
@@ -139,14 +140,22 @@ class Config(ABC):
                 "..,4.."                open-ended intervals (limited by model)
         """
 
+        # A T-REX model is a single .trex file (given directly or as the only one in a directory)
+        self.trex_path = find_trex_file(directory)
+        if self.trex_path:
+            self.config_dict = read_config_dict(directory)
+            self.config_filename = self.trex_path
+            directory = os.path.dirname(os.path.abspath(self.trex_path))
+        else:
+            self.config_filename = os.path.join(directory, "config.json")
+            with open(self.config_filename, encoding = "utf8") as f:
+                self.config_dict = json.load(f)
+
         self.directory = directory
         self.model_classes = model_classes
         self.uuid = uuid.uuid4()
 
         # Verify architecture
-        self.config_filename = os.path.join(directory, "config.json")
-        with open(self.config_filename, encoding = "utf8") as f:
-            self.config_dict = json.load(f)
 
         assert len(self.config_dict["architectures"]) == 1, \
             f"Multiple architectures defined in {self.config_filename}"
@@ -167,7 +176,10 @@ class Config(ABC):
             self.config_dict = {**self.config_dict[config_key], **self.config_dict}
 
         # Collect all .safetensors files in directory
-        self.stc = SafetensorsCollection(directory, kwargs.get("load_method"), self.get_tensor_name_fixes())
+        if self.trex_path:
+            self.stc = TrexCollection(self.trex_path)
+        else:
+            self.stc = SafetensorsCollection(directory, kwargs.get("load_method"), self.get_tensor_name_fixes())
 
         # Standard params, vocab
         self.bos_token_id = self.read_cfg(int, ["bos_token_id", "text_config->bos_token_id"], None)
@@ -305,13 +317,13 @@ class Config(ABC):
         from exllamav3.architecture.architectures import get_architectures
         architectures = get_architectures()
 
-        config_filename = os.path.join(directory, "config.json")
+        trex_path = find_trex_file(directory)
+        config_filename = trex_path or os.path.join(directory, "config.json")
         if not os.path.exists(config_filename):
             from exllamav3.architecture.solospec import is_solospec_dir, SoloSpecConfig
             if is_solospec_dir(directory):
                 return SoloSpecConfig(directory, **kwargs)
-        with open(config_filename, encoding = "utf8") as f:
-            config_dict = json.load(f)
+        config_dict = read_config_dict(directory)
 
         assert "architectures" in config_dict, f"No architecture defined in {config_filename}"
         archs = config_dict["architectures"]

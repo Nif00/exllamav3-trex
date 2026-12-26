@@ -3,6 +3,9 @@
   <img src="doc/logo.png" width="640" alt="Llama 3.1 8B Instruct quantization benchmark across bits per weight">
 </p>
 
+> [!NOTE]
+> This fork adds loading of T-REX (`.trex`) checkpoints. See [TREX.md](TREX.md).
+
 [Installation](#installation) · [Supported models](#architecture-support) · [Examples](#examples) · [Quantization](#exl3-quantization) · [Community](#community)
 
 ExLlamaV3 is an inference library for running local LLMs on modern consumer GPUs (NVIDIA with CUDA, AMD with ROCm), with flexible quantization and parallel inference.

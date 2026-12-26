@@ -82,6 +82,7 @@
 #include "attention.cuh"
 
 #include "sam.h"
+#include "trex/trex.cuh"
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
 {
@@ -444,6 +445,10 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def("bighead_attn", &bighead_attn, "bighead_attn");
     m.def("bighead_attn_paged", &bighead_attn_paged, "bighead_attn_paged");
     m.def("bighead_attn_workspace_size", &bighead_attn_workspace_size, "bighead_attn_workspace_size");
+
+    m.def("trex_linear", &trex_linear, "trex_linear");
+    m.def("trex_moe_workspace_size", &trex_moe_workspace_size, "trex_moe_workspace_size");
+    m.def("trex_moe_experts", &trex_moe_experts, "trex_moe_experts");
 
     #include "libtorch/linear_bc.h"
     #include "libtorch/gated_delta_net_bc.h"
