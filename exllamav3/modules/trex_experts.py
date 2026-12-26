@@ -57,6 +57,19 @@ class ExpertStore:
         self.buffer = self.staging = None
         self.index = {}
 
+    def release_ring(self):
+        """
+        Gives the ring's VRAM back, e.g. to load another model. It is sized again, from what's then
+        free, on the next decode step
+        """
+        torch.cuda.synchronize(self.device)     # queued kernels may still be reading the buffer
+        self.buffer = None
+        self.buffer = torch.empty((self.scratch_bytes,), dtype = torch.uint8, device = self.device)
+        self.ring_bytes = 0
+        self.ring_sized = False
+        self.index = {}
+        self.head = 0
+
     def _size_ring(self):
         self.ring_sized = True
         setting = os.environ.get("EXL3_TREX_EXPERT_CACHE")

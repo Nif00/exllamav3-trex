@@ -25,6 +25,14 @@ The script builds for `sm_86`; set `TORCH_CUDA_ARCH_LIST` first for another GPU.
 python tools/trex/chat.py -m path/to/model.trex
 ```
 
+For image input, pass `--image`, or type `/image path/to/photo.png your question` during a chat (quote a
+path that has spaces). The vision tower is loaded only while an image is encoded, and the expert cache
+gives up its VRAM for that long.
+
+```
+python tools/trex/chat.py -m path/to/model.trex --image photo.png --prompt "Describe this image."
+```
+
 `tools/trex/chat.py` needs no packages beyond the library's own. The stock `examples/chat.py` should work
 with `-mode mistral3` after `pip install -r requirements_examples.txt`; only its model loading and prompt
 format were exercised here, not its console interface.
@@ -45,7 +53,7 @@ tokenizer = Tokenizer.from_config(config)
 
 | File | What it does |
 |---|---|
-| `exllamav3/loader/trex.py` | Reads the `.trex` container, builds the model config and the tokenizer (from the embedded Tekken file), and stands in for `SafetensorsCollection`. Decodes DF11 and INT8 tensors to fp16. |
+| `exllamav3/loader/trex.py` | Reads the `.trex` container, builds the model config (including the vision tower's) and the tokenizer (from the embedded Tekken file), and stands in for `SafetensorsCollection`. Decodes DF11 and INT8 tensors to fp16. |
 | `exllamav3/exllamav3_ext/trex/` | CPTC16 kernels ported from the T-REX engine: dense GEMV/GEMM and grouped MoE experts. `platform.cuh` and `tile_acc.cuh` hold what differs between NVIDIA and AMD. |
 | `exllamav3/modules/quant/trex.py` | `LinearTREX`: a linear layer whose weight stays compressed in VRAM. |
 | `exllamav3/modules/trex_moe.py` | `TrexSparseMLP`: routes each token, and runs the chosen experts. |
@@ -83,12 +91,14 @@ Correctness:
 
 ## Limits
 
-- Text only. The vision adapter in the file is skipped.
+- Image input has only been checked by hand, with a drawn test image. The vision tower's outputs haven't been
+  compared with the original model's here.
+- The MTP speculative head is not included.
 - One GPU. No tensor-parallel or multi-GPU split, no LoRA on the experts, no re-quantizing.
 - AMD support has never been compiled by `hipcc` or run on an AMD GPU (see below).
 - The expert kernels expect this model's shapes (latent 768, expert hidden 4096, tanh clamp 16) and the
   dense kernels rate ids 9 to 13. A different `.trex` layout may need changes.
-- Experts stay in system memory, so keep enough RAM free to cache the 32.5 GB file.
+- Experts stay in system memory, so keep enough RAM free to cache the 33.8 GB file.
 
 ## AMD (ROCm)
 

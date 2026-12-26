@@ -29,6 +29,7 @@ class LinearTREX:
         self.rate_id = weight["rate_id"]
         self.l_bits = weight["l_bits"]
         self.bias = None
+        self.bc = None
         self.swap_device = None
         self.out_dtype = out_dtype
         self.key = key

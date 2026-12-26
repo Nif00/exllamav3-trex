@@ -70,6 +70,9 @@ class TrexFile:
         self.params = self.header["params"]
         self.index = self.header["non_experts_index"]
         self.base = self.header["non_experts"]["offset"]
+        self.vision = self.header.get("vision")
+        self.vision_base = self.vision["offset"] if self.vision else 0
+        self.vision_index = self.vision["index"] if self.vision else {}
         self._mmap = None
 
     @staticmethod
@@ -96,14 +99,14 @@ class TrexFile:
                 raise ValueError(f"{self.path}: short read at {offset}")
         return torch.from_numpy(buf)
 
-    def part(self, loc: list) -> torch.Tensor:
-        """A [offset, length] part of the non-expert section"""
-        return self.read(self.base + loc[0], loc[1])
+    def part(self, loc: list, base: int | None = None) -> torch.Tensor:
+        """A [offset, length] part of a container section (default: non_experts)"""
+        return self.read((self.base if base is None else base) + loc[0], loc[1])
 
     # ------------------------------------------------------------------ model config / tokenizer
 
     def config_dict(self) -> dict:
-        """The HF config.json this checkpoint corresponds to (text only)"""
+        """The HF config.json this checkpoint corresponds to"""
         p = self.params
         moe, gdp, dsa = p["moe"], p["gdp"], p["dsa"]
         wide = p["residual"]["wide_residual"]
@@ -147,7 +150,7 @@ class TrexFile:
             "moe_shortcut_pos1": moe["shortcut_moe_pos1"],
             "mtp_num_hidden_layers": 0,
         }
-        return {
+        cfg = {
             "architectures": [ARCH],
             "model_type": "nemochonk",
             "bos_token_id": 1,
@@ -156,6 +159,26 @@ class TrexFile:
             "vocab_size": p["vocab_size"],
             "text_config": text,
         }
+        if self.vision and "vision_encoder" in p:
+            ve = p["vision_encoder"]
+            cfg["vision_config"] = {
+                "model_type": "pixtral",
+                "hidden_size": ve["hidden_size"],
+                "intermediate_size": ve["intermediate_size"],
+                "num_hidden_layers": ve["num_hidden_layers"],
+                "num_attention_heads": ve["num_attention_heads"],
+                "head_dim": ve["hidden_size"] // ve["num_attention_heads"],
+                "num_channels": ve["num_channels"],
+                "image_size": ve["image_size"],
+                "patch_size": ve["patch_size"],
+                "rope_theta": ve["rope_theta"],
+                "rms_norm_eps": p["norm_eps"],
+            }
+            cfg["spatial_merge_size"] = ve["spatial_merge_size"]
+            cfg["image_token_id"] = ve["image_token_id"]
+            cfg["image_break_token_id"] = ve["image_break_token_id"]
+            cfg["image_end_token_id"] = ve["image_end_token_id"]
+        return cfg
 
     def tokenizer_json(self) -> str:
         """The embedded Tekken tokenizer, rewritten as a Hugging Face tokenizers BPE"""
@@ -279,8 +302,9 @@ class TrexCollection:
         self.expert_store = None    # VRAM residency of MoE experts, set up by TrexSparseMLP
         self.tensor_file_map = {}
         self.file_headers = {}
-        self.records = {}   # HF tensor key -> index record
-        self.moe = {}       # HF module key ({block}.ffn) -> (moe_layers entry, header)
+        self.records = {}      # HF tensor key -> index record
+        self.record_base = {}  # HF tensor key -> section byte offset in .trex file
+        self.moe = {}          # HF module key ({block}.ffn) -> (moe_layers entry, header)
         self._map_keys()
         self.tensor_file_map = {k: path for k in self.records}
 
@@ -311,6 +335,7 @@ class TrexCollection:
         for name, rec in self.file.index.items():
             if name in top:
                 self.records[top[name]] = rec
+                self.record_base[top[name]] = self.file.base
                 continue
             if name.startswith("vision_language_adapter."):
                 continue
@@ -333,6 +358,11 @@ class TrexCollection:
             else:
                 key = prefix + "ffn." + rest.replace("shared_experts.w", "shared_w")
             self.records[key] = rec
+            self.record_base[key] = self.file.base
+
+        for name, rec in self.file.vision_index.items():
+            self.records[name] = rec
+            self.record_base[name] = self.file.vision_base
 
         for entry in self.file.header["moe_layers"]:
             header = entry["header"]
@@ -354,11 +384,18 @@ class TrexCollection:
         self.metrics.total_open_elapsed += elapsed
         self.metrics.direct_tensors += 1
 
+    def release_expert_cache(self):
+        """Frees the VRAM the MoE expert cache holds. It fills up again as the text model decodes"""
+        if self.expert_store is not None:
+            self.expert_store.release_ring()
+            torch.cuda.empty_cache()
+
     def get_cptc16(self, key: str, device: torch.device) -> dict:
         started = time.time()
         rec = self.records[key]
+        base = self.record_base[key]
         rows, cols = rec["shape"]
-        tiles = self.file.part(rec["tiles"])
+        tiles = self.file.part(rec["tiles"], base)
         assert tiles.numel() % ((rows // 16) * (cols // 16) * 4) == 0, f"bad tile size for {key}"
         weight = {
             "rows": rows,
@@ -366,20 +403,21 @@ class TrexCollection:
             "rate_id": rec["rate_id"],
             "l_bits": rec["l_bits"],
             "tiles": tiles.to(device),
-            "su": self.file.part(rec["su"]).view(torch.half).to(device),
-            "sv": self.file.part(rec["sv"]).view(torch.half).to(device),
+            "su": self.file.part(rec["su"], base).view(torch.half).to(device),
+            "sv": self.file.part(rec["sv"], base).view(torch.half).to(device),
         }
         self._record_load(started, weight["tiles"], weight["su"], weight["sv"])
         return weight
 
     def df11_planes(self, key: str) -> tuple:
         rec = self.records[key]
+        base = self.record_base[key]
         assert rec["fmt"] == "df11_g128", f"{key} is {rec['fmt']}, not DF11"
         N, K = rec["shape"]
         G = K // 128
-        plane_a = self.file.part(rec["plane_a"]).view(N, K)
-        plane_e = self.file.part(rec["plane_e"]).view(torch.int32).view(N, G, 12)
-        emax = self.file.part(rec["emax"]).view(N, G)
+        plane_a = self.file.part(rec["plane_a"], base).view(N, K)
+        plane_e = self.file.part(rec["plane_e"], base).view(torch.int32).view(N, G, 12)
+        emax = self.file.part(rec["emax"], base).view(N, G)
         return plane_a, plane_e, emax
 
     def moe_layer(self, key: str):
@@ -400,10 +438,11 @@ class TrexCollection:
 
     def _decode(self, key: str, device: torch.device) -> torch.Tensor:
         rec = self.records[key]
+        base = self.record_base[key]
         match rec["fmt"]:
             case "raw":
                 dtype = {"bfloat16": torch.bfloat16, "float16": torch.half, "float32": torch.float}[rec["dtype"]]
-                return self.file.part(rec["data"]).view(dtype).view(rec["shape"]).to(device)
+                return self.file.part(rec["data"], base).view(dtype).view(rec["shape"]).to(device)
             case "df11_g128":
                 plane_a, plane_e, emax = self.df11_planes(key)
                 N, K = plane_a.shape
@@ -419,8 +458,8 @@ class TrexCollection:
                 return out
             case "int8_row":
                 rows = rec["shape"][0]
-                q = self.file.part(rec["q"]).view(torch.int8).view(rec["shape"]).to(device)
-                scale = self.file.part(rec["scale"]).view(torch.float).view(rows, 1).to(device)
+                q = self.file.part(rec["q"], base).view(torch.int8).view(rec["shape"]).to(device)
+                scale = self.file.part(rec["scale"], base).view(torch.float).view(rows, 1).to(device)
                 return (q.float() * scale).to(torch.bfloat16)
             case other:
                 raise ValueError(f"{key}: tensor format {other} can't be fetched as a plain tensor")
